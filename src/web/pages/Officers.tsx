@@ -2256,11 +2256,14 @@ function MemberChip({
       }`}
       title={moved ? "Moved by hand from where the plan started" : undefined}
     >
-      <span className="min-w-0 flex-1">
-        <span className="block truncate font-semibold text-ink-900">{entry.name}</span>
+      {/* One line: name · trainer ID · fans/day. The name gives way first. */}
+      <span className="min-w-0 flex-1 truncate font-semibold text-ink-900">{entry.name}</span>
+      <span className="shrink-0">
         <UidTag id={entry.friend_viewer_id} />
       </span>
-      <FansValue entry={entry} />
+      <span className="shrink-0">
+        <FansValue entry={entry} />
+      </span>
       {lockButton ?? (lockedTo !== undefined && <Lock size={13} className="shrink-0 text-teal-700" />)}
     </span>
   );
