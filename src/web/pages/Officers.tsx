@@ -2333,15 +2333,17 @@ function MemberChip({
       }`}
       title={moved ? "Moved by hand from where the plan started" : undefined}
     >
-      {/* One line: name · trainer ID · fans/day. The name gives way first. */}
-      <span className="min-w-[4rem] flex-1 truncate font-semibold text-ink-900">{entry.name}</span>
+      {/* One line: name · trainer ID · current club, fans/day on the right.
+          The name takes a fixed share of the card, so every ID starts at the
+          same place down a column whatever the name's length. */}
+      <span className="w-[38%] min-w-[3rem] max-w-[11rem] shrink truncate font-semibold text-ink-900">{entry.name}</span>
       <span className="shrink-0">
         <UidTag id={entry.friend_viewer_id} />
       </span>
-      <span className="shrink-0">
+      <CurrentClub entry={entry} />
+      <span className="ml-auto shrink-0 text-right">
         <FansValue entry={entry} />
       </span>
-      <CurrentClub entry={entry} />
       {lockButton ??
         ((lockedTo !== undefined || entry.held === 1) && <Lock size={13} className="shrink-0 text-teal-700" />)}
     </span>
@@ -2373,7 +2375,7 @@ function CurrentClub({ entry }: { entry: RosterEntry }) {
   const name = club?.name ?? `Club ${entry.actual_circle_id}`;
   return (
     <span
-      className={`capsule min-w-0 max-w-[6.5rem] shrink truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
+      className={`capsule min-w-[3.5rem] max-w-[6.5rem] shrink truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
       title={`Chrono has them in ${name} today`}
     >
       {name}
