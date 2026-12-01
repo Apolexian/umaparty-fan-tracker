@@ -2364,7 +2364,7 @@ function CurrentClub({ entry }: { entry: RosterEntry }) {
   if (entry.actual_circle_id === null) {
     return (
       <span
-        className="capsule shrink-0 px-1.5 text-[10px] italic text-ink-400"
+        className="capsule ml-2 shrink-0 px-1.5 text-[10px] italic text-ink-400"
         title="Chrono has them in none of our clubs today"
       >
         no club
@@ -2375,7 +2375,7 @@ function CurrentClub({ entry }: { entry: RosterEntry }) {
   const name = club?.name ?? `Club ${entry.actual_circle_id}`;
   return (
     <span
-      className={`capsule min-w-[3.5rem] max-w-[6.5rem] shrink truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
+      className={`capsule ml-2 min-w-[3.5rem] max-w-[6.5rem] shrink truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
       title={`Chrono has them in ${name} today`}
     >
       {name}
