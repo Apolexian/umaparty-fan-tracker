@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 
 import { compactFans, parseFans } from "../lib/format.ts";
-import { Button, ClubChip, ErrorNote, Ribbon, Spinner } from "../components/Bits.tsx";
+import { Button, ClubChip, clubTint, ErrorNote, Ribbon, Spinner } from "../components/Bits.tsx";
 
 interface Officer {
   id: number;
@@ -1435,6 +1435,7 @@ function RosterEditor() {
         />
       )}
 
+      <ClubsContext.Provider value={clubs}>
       <MenuContext.Provider value={(entry, x, y) => setMenu({ entry, x, y })}>
       <EstimateContext.Provider value={editEstimate}>
       <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
@@ -1476,6 +1477,7 @@ function RosterEditor() {
       </DndContext>
       </EstimateContext.Provider>
       </MenuContext.Provider>
+      </ClubsContext.Provider>
 
       {menu && (
         <RosterMenu
@@ -2264,7 +2266,41 @@ function MemberChip({
       <span className="shrink-0">
         <FansValue entry={entry} />
       </span>
+      <CurrentClub entry={entry} />
       {lockButton ?? (lockedTo !== undefined && <Lock size={13} className="shrink-0 text-teal-700" />)}
+    </span>
+  );
+}
+
+/** The tracked clubs, for naming and colouring a card's current club. */
+const ClubsContext = createContext<RosterClub[]>([]);
+
+/**
+ * The club chrono has a member in today, tinted like the club headers, so an
+ * officer can see at a glance who a planned move takes from where.
+ */
+function CurrentClub({ entry }: { entry: RosterEntry }) {
+  const clubs = useContext(ClubsContext);
+  const club = clubs.find((c) => c.circle_id === entry.actual_circle_id);
+
+  if (entry.actual_circle_id === null) {
+    return (
+      <span
+        className="capsule shrink-0 px-1.5 text-[10px] italic text-ink-400"
+        title="Chrono has them in none of our clubs today"
+      >
+        no club
+      </span>
+    );
+  }
+
+  const name = club?.name ?? `Club ${entry.actual_circle_id}`;
+  return (
+    <span
+      className={`capsule max-w-[6.5rem] shrink-0 truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
+      title={`Chrono has them in ${name} today`}
+    >
+      {name}
     </span>
   );
 }
