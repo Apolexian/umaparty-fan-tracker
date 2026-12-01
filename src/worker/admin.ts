@@ -348,7 +348,7 @@ async function roster(request: Request, env: Env, officer: Officer, url: URL): P
     // for anyone who has left (D034).
     const { results: entries } = await env.DB.prepare(
       `SELECT e.friend_viewer_id, e.circle_id, e.position, e.source, e.projected_circle_id,
-              e.leaving, e.held, e.est_mtd_avg, m.name, md.mtd_avg, r.circle_id AS actual_circle_id,
+              e.leaving, e.held, e.added, e.est_mtd_avg, m.name, md.mtd_avg, r.circle_id AS actual_circle_id,
               r.membership AS chrono_role
          FROM roster_plan_entries e
          LEFT JOIN members m ON m.friend_viewer_id = e.friend_viewer_id
@@ -915,8 +915,8 @@ async function addPlanMember(
 
   await env.DB.prepare(
     `INSERT INTO roster_plan_entries
-       (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, moved_by, moved_at, est_mtd_avg)
-     VALUES (?, ?, ?, ?, 'manual', NULL, ?, ?, ?)`,
+       (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, moved_by, moved_at, est_mtd_avg, added)
+     VALUES (?, ?, ?, ?, 'manual', NULL, ?, ?, ?, 1)`,
   )
     .bind(plan.id, friendViewerId, circleId, next?.pos ?? 1, officer.id, now, est)
     .run();
@@ -1008,7 +1008,38 @@ async function rebuildPlan(
   yearMonth: number,
   baseline: PlanBaseline,
 ): Promise<void> {
+  // What a rebuild keeps from the plan it replaces: members locked in
+  // Unplaced or Leaving (D045), and members added by trainer ID (D046).
+  // Every other hand edit is discarded, as before.
+  const { results: carried } = await env.DB.prepare(
+    `SELECT e.friend_viewer_id, e.circle_id, e.leaving, e.held, e.added, e.est_mtd_avg
+       FROM roster_plan_entries e JOIN roster_plans p ON p.id = e.plan_id
+      WHERE p.year_month = ? AND ((e.held = 1 AND e.circle_id IS NULL) OR e.added = 1)`,
+  )
+    .bind(yearMonth)
+    .all<{
+      friend_viewer_id: number;
+      circle_id: number | null;
+      leaving: number;
+      held: number;
+      added: number;
+      est_mtd_avg: number | null;
+    }>();
+  const carriedOf = new Map(carried.map((c) => [c.friend_viewer_id, c]));
+
+  // Kept out of the rebuild and put back in their column: anyone locked in
+  // Unplaced or Leaving, and an added member the officers left in either.
+  // They are taken out *before* placing, so they do not use up a seat that
+  // the next member down should get.
+  const keptOut = carried.filter((c) => c.circle_id === null);
+  const keptOutIds = new Set(keptOut.map((c) => c.friend_viewer_id));
+  // Added members in a club keep that seat.
+  const addedInClub = carried.filter((c) => c.circle_id !== null);
+
   let rows: { friendViewerId: number; circleId: number | null }[];
+  // Where chrono has each kept-out member, so the editor can still show them
+  // as moved by hand from there.
+  const baselineClub = new Map<number, number | null>();
 
   if (baseline === "chrono") {
     // Chrono's roster for the site's day (D034, D038), top club first and
@@ -1025,27 +1056,44 @@ async function rebuildPlan(
       .bind(ymd)
       .all<{ friend_viewer_id: number; circle_id: number }>();
     if (results.length === 0) throw new Error(`no chrono roster stored for ${ymd}`);
-    rows = results.map((r) => ({ friendViewerId: r.friend_viewer_id, circleId: r.circle_id }));
+    for (const r of results) baselineClub.set(r.friend_viewer_id, r.circle_id);
+    rows = results
+      .filter((r) => !keptOutIds.has(r.friend_viewer_id))
+      .map((r) => ({ friendViewerId: r.friend_viewer_id, circleId: r.circle_id }));
+
+    // An added member chrono has in none of our clubs yet stays in the club
+    // the officers put them in.
+    const inRows = new Set(rows.map((r) => r.friendViewerId));
+    for (const c of addedInClub) {
+      if (!inRows.has(c.friend_viewer_id)) {
+        rows.push({ friendViewerId: c.friend_viewer_id, circleId: c.circle_id });
+      }
+    }
   } else {
-    const { candidates, clubs, pins } = await loadPlacementInputs(env);
-    rows = projectPromotion(candidates, clubs, pins).placements.map((p) => ({
+    const inputs = await loadPlacementInputs(env);
+    const candidates = inputs.candidates.filter((c) => !keptOutIds.has(c.friendViewerId));
+    const pins = inputs.pins.filter((p) => !keptOutIds.has(p.friendViewerId));
+
+    // An added member chrono has no data on is held in the club the officers
+    // put them in, taking a seat there like a lock. Once chrono has them, they
+    // are ranked like anyone else.
+    const known = new Set(candidates.map((c) => c.friendViewerId));
+    for (const c of addedInClub) {
+      if (known.has(c.friend_viewer_id)) continue;
+      candidates.push({
+        friendViewerId: c.friend_viewer_id,
+        name: "",
+        currentCircleId: c.circle_id!,
+        mtdAvg: c.est_mtd_avg ?? 0,
+      });
+      pins.push({ friendViewerId: c.friend_viewer_id, circleId: c.circle_id!, kind: "manual" });
+    }
+
+    rows = projectPromotion(candidates, inputs.clubs, pins).placements.map((p) => ({
       friendViewerId: p.friendViewerId,
       circleId: p.projectedCircleId,
     }));
   }
-
-  // Members held in Unplaced or Leaving (D045) keep their place through a
-  // rebuild. Everything else an officer did is discarded, as before.
-  const { results: holds } = await env.DB.prepare(
-    `SELECT e.friend_viewer_id, e.leaving, e.est_mtd_avg
-       FROM roster_plan_entries e JOIN roster_plans p ON p.id = e.plan_id
-      WHERE p.year_month = ? AND e.held = 1 AND e.circle_id IS NULL`,
-  )
-    .bind(yearMonth)
-    .all<{ friend_viewer_id: number; leaving: number; est_mtd_avg: number | null }>();
-  const baselineClub = new Map(rows.map((r) => [r.friendViewerId, r.circleId]));
-  const heldIds = new Set(holds.map((h) => h.friend_viewer_id));
-  rows = rows.filter((r) => !heldIds.has(r.friendViewerId));
 
   const positions = new Map<number, number>();
   const planIdOf = "(SELECT id FROM roster_plans WHERE year_month = ?)";
@@ -1070,27 +1118,39 @@ async function rebuildPlan(
       const key = row.circleId ?? 0;
       const position = (positions.get(key) ?? 0) + 1;
       positions.set(key, position);
+      // An added member stays a hand placement and keeps their estimate (D043).
+      const kept = carriedOf.get(row.friendViewerId);
 
       return env.DB.prepare(
         `INSERT INTO roster_plan_entries
-           (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id)
-         VALUES (${planIdOf}, ?, ?, ?, 'projected', ?)`,
-      ).bind(yearMonth, row.friendViewerId, row.circleId, position, row.circleId);
-    }),
-    // Held members go back where they were, as hand decisions, so the editor
-    // still counts them as moved from wherever the new baseline put them.
-    ...holds.map((hold, i) =>
-      env.DB.prepare(
-        `INSERT INTO roster_plan_entries
-           (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, leaving, held, est_mtd_avg)
-         VALUES (${planIdOf}, ?, NULL, ?, 'manual', ?, ?, 1, ?)`,
+           (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, added, est_mtd_avg)
+         VALUES (${planIdOf}, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         yearMonth,
-        hold.friend_viewer_id,
+        row.friendViewerId,
+        row.circleId,
+        position,
+        kept ? "manual" : "projected",
+        row.circleId,
+        kept?.added ?? 0,
+        kept?.est_mtd_avg ?? null,
+      );
+    }),
+    // Kept-out members go back in their column, as hand decisions.
+    ...keptOut.map((c, i) =>
+      env.DB.prepare(
+        `INSERT INTO roster_plan_entries
+           (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, leaving, held, added, est_mtd_avg)
+         VALUES (${planIdOf}, ?, NULL, ?, 'manual', ?, ?, ?, ?, ?)`,
+      ).bind(
+        yearMonth,
+        c.friend_viewer_id,
         i + 1,
-        baselineClub.get(hold.friend_viewer_id) ?? null,
-        hold.leaving,
-        hold.est_mtd_avg,
+        baselineClub.get(c.friend_viewer_id) ?? null,
+        c.leaving,
+        c.held,
+        c.added,
+        c.est_mtd_avg,
       ),
     ),
   ]);

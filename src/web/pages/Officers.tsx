@@ -63,6 +63,8 @@ interface RosterEntry {
   est_mtd_avg: number | null;
   /** 1 = locked in Unplaced or Leaving, so sorting again leaves them there (D045). */
   held: number;
+  /** 1 = added by trainer ID; kept through Redo projection and Match chrono (D046). */
+  added: number;
 }
 
 interface RosterClub {
@@ -1162,9 +1164,11 @@ function RosterEditor() {
   }, [entries, clubs]);
 
   const changed = entries.filter((e) => e.source === "manual").length;
-  // What a rebuild would discard: hand edits, minus the members locked in
-  // Unplaced or Leaving, which it keeps (D045).
-  const discarded = entries.filter((e) => e.source === "manual" && e.held !== 1).length;
+  // What a rebuild would discard: hand edits, minus the members it keeps —
+  // those locked in Unplaced or Leaving (D045) and those added by ID (D046).
+  const discarded = entries.filter(
+    (e) => e.source === "manual" && e.held !== 1 && e.added !== 1,
+  ).length;
 
   const clubName = useCallback(
     (circleId: number | null) =>
@@ -1397,7 +1401,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "reset",
-                `Rebuild the plan from the projection? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
+                `Rebuild the plan from the projection? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving, and members you added, stay where they are.`,
               )
             }
           >
@@ -1411,7 +1415,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "chrono",
-                `Reset the plan to chrono's current clubs? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
+                `Reset the plan to chrono's current clubs? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving, and members you added, stay where they are.`,
               )
             }
           >
