@@ -348,7 +348,7 @@ async function roster(request: Request, env: Env, officer: Officer, url: URL): P
     // for anyone who has left (D034).
     const { results: entries } = await env.DB.prepare(
       `SELECT e.friend_viewer_id, e.circle_id, e.position, e.source, e.projected_circle_id,
-              e.leaving, e.est_mtd_avg, m.name, md.mtd_avg, r.circle_id AS actual_circle_id,
+              e.leaving, e.held, e.est_mtd_avg, m.name, md.mtd_avg, r.circle_id AS actual_circle_id,
               r.membership AS chrono_role
          FROM roster_plan_entries e
          LEFT JOIN members m ON m.friend_viewer_id = e.friend_viewer_id
@@ -428,11 +428,15 @@ async function roster(request: Request, env: Env, officer: Officer, url: URL): P
           `UPDATE roster_plan_entries
               SET circle_id = ?, position = ?, leaving = ?,
                   source = CASE WHEN circle_id IS ? AND leaving = ? THEN source ELSE 'manual' END,
+                  -- A hold (D045) means "stay where you are"; moving them ends it.
+                  held = CASE WHEN circle_id IS ? AND leaving = ? THEN held ELSE 0 END,
                   moved_by = ?, moved_at = ?
             WHERE plan_id = ? AND friend_viewer_id = ?`,
         ).bind(
           circleId,
           move.position,
+          leaving,
+          circleId,
           leaving,
           circleId,
           leaving,
@@ -458,6 +462,7 @@ async function roster(request: Request, env: Env, officer: Officer, url: URL): P
       kind?: string;
       checked?: boolean;
       estMtdAvg?: number | null;
+      held?: boolean;
     }>(request);
 
     if (body?.action === "fill") {
@@ -482,6 +487,25 @@ async function roster(request: Request, env: Env, officer: Officer, url: URL): P
       if (result.meta.changes === 0) return json({ error: "not in the plan" }, 404);
 
       await audit(env, officer.id, "roster.estimate", { friendViewerId: body.friendViewerId, est });
+      return json({ ok: true });
+    }
+
+    // Lock or unlock someone in Unplaced or Leaving (D045), so sorting the plan
+    // again leaves them there. Members in a club use the standing club lock
+    // (member_pins, D021) instead, so the server refuses them here.
+    if (body?.action === "hold") {
+      const result = await env.DB.prepare(
+        `UPDATE roster_plan_entries SET held = ?
+          WHERE plan_id = (SELECT id FROM roster_plans WHERE year_month = ?)
+            AND friend_viewer_id = ? AND circle_id IS NULL`,
+      )
+        .bind(body.held === true ? 1 : 0, yearMonth, Number(body.friendViewerId))
+        .run();
+      if (result.meta.changes === 0) {
+        return json({ error: "only members in Unplaced or Leaving can be held there" }, 409);
+      }
+
+      await audit(env, officer.id, "roster.hold", { friendViewerId: body.friendViewerId, held: body.held === true });
       return json({ ok: true });
     }
 
@@ -717,7 +741,7 @@ async function fillPlan(env: Env, officer: Officer, yearMonth: number): Promise<
   if (!plan) return json({ error: "no plan for this month" }, 404);
 
   const { results: allEntries } = await env.DB.prepare(
-    `SELECT friend_viewer_id, circle_id, source, leaving, est_mtd_avg
+    `SELECT friend_viewer_id, circle_id, source, leaving, held, est_mtd_avg
        FROM roster_plan_entries WHERE plan_id = ?`,
   )
     .bind(plan.id)
@@ -726,12 +750,16 @@ async function fillPlan(env: Env, officer: Officer, yearMonth: number): Promise<
       circle_id: number | null;
       source: string;
       leaving: number;
+      held: number;
       est_mtd_avg: number | null;
     }>();
 
-  // Leavers (D042) are out of the deal entirely: not seated, not locked, not
-  // written. Otherwise a fill would quietly put them back in a club.
-  const leavers = new Set(allEntries.filter((e) => e.leaving === 1).map((e) => e.friend_viewer_id));
+  // Leavers (D042) and anyone held in Unplaced (D045) are out of the deal
+  // entirely: not seated, not locked, not written. Otherwise a fill would
+  // quietly put them back in a club.
+  const leavers = new Set(
+    allEntries.filter((e) => e.leaving === 1 || e.held === 1).map((e) => e.friend_viewer_id),
+  );
   const entries = allEntries.filter((e) => !leavers.has(e.friend_viewer_id));
 
   const inputs = await loadPlacementInputs(env);
@@ -1006,6 +1034,19 @@ async function rebuildPlan(
     }));
   }
 
+  // Members held in Unplaced or Leaving (D045) keep their place through a
+  // rebuild. Everything else an officer did is discarded, as before.
+  const { results: holds } = await env.DB.prepare(
+    `SELECT e.friend_viewer_id, e.leaving, e.est_mtd_avg
+       FROM roster_plan_entries e JOIN roster_plans p ON p.id = e.plan_id
+      WHERE p.year_month = ? AND e.held = 1 AND e.circle_id IS NULL`,
+  )
+    .bind(yearMonth)
+    .all<{ friend_viewer_id: number; leaving: number; est_mtd_avg: number | null }>();
+  const baselineClub = new Map(rows.map((r) => [r.friendViewerId, r.circleId]));
+  const heldIds = new Set(holds.map((h) => h.friend_viewer_id));
+  rows = rows.filter((r) => !heldIds.has(r.friendViewerId));
+
   const positions = new Map<number, number>();
   const planIdOf = "(SELECT id FROM roster_plans WHERE year_month = ?)";
 
@@ -1036,6 +1077,22 @@ async function rebuildPlan(
          VALUES (${planIdOf}, ?, ?, ?, 'projected', ?)`,
       ).bind(yearMonth, row.friendViewerId, row.circleId, position, row.circleId);
     }),
+    // Held members go back where they were, as hand decisions, so the editor
+    // still counts them as moved from wherever the new baseline put them.
+    ...holds.map((hold, i) =>
+      env.DB.prepare(
+        `INSERT INTO roster_plan_entries
+           (plan_id, friend_viewer_id, circle_id, position, source, projected_circle_id, leaving, held, est_mtd_avg)
+         VALUES (${planIdOf}, ?, NULL, ?, 'manual', ?, ?, 1, ?)`,
+      ).bind(
+        yearMonth,
+        hold.friend_viewer_id,
+        i + 1,
+        baselineClub.get(hold.friend_viewer_id) ?? null,
+        hold.leaving,
+        hold.est_mtd_avg,
+      ),
+    ),
   ]);
 }
 

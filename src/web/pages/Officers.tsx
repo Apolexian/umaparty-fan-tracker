@@ -61,6 +61,8 @@ interface RosterEntry {
   chrono_role: number | null;
   /** An officer's fans/day estimate, for members chrono has no data on (D043). */
   est_mtd_avg: number | null;
+  /** 1 = locked in Unplaced or Leaving, so sorting again leaves them there (D045). */
+  held: number;
 }
 
 interface RosterClub {
@@ -1203,7 +1205,7 @@ function RosterEditor() {
     setEntries((list) =>
       list.map((e) =>
         e.friend_viewer_id === memberId
-          ? { ...e, circle_id: targetClub, leaving: leaving ? 1 : 0, source: "manual" as const }
+          ? { ...e, circle_id: targetClub, leaving: leaving ? 1 : 0, held: 0, source: "manual" as const }
           : e,
       ),
     );
@@ -1274,6 +1276,25 @@ function RosterEditor() {
       setSaving(false);
     }
   }
+
+  /** Lock or unlock someone in Unplaced or Leaving (D045). */
+  const setHold = useCallback(
+    async (entry: RosterEntry, held: boolean) => {
+      setEntries((list) =>
+        list.map((e) => (e.friend_viewer_id === entry.friend_viewer_id ? { ...e, held: held ? 1 : 0 } : e)),
+      );
+      try {
+        await api("roster", {
+          method: "POST",
+          body: JSON.stringify({ action: "hold", friendViewerId: entry.friend_viewer_id, held }),
+        });
+      } catch (e) {
+        flashNotice(e instanceof Error ? e.message : String(e));
+        reload();
+      }
+    },
+    [reload],
+  );
 
   /** Tick a checklist line. Optimistic; reverts by reloading if the save fails. */
   async function toggleCheck(line: Omit<ReportCheck, "checked_by_name">, checked: boolean) {
@@ -1346,7 +1367,7 @@ function RosterEditor() {
         <div className="ml-auto flex gap-2">
           <Button
             tone="quiet"
-            title="Fill every club to capacity by rank, keeping hand-placed members where they are"
+            title="Fill every club to capacity by rank, keeping hand-placed and locked members where they are"
             onClick={async () => {
               setSaving(true);
               try {
@@ -1373,7 +1394,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "reset",
-                `Rebuild the plan from the projection? ${changed} hand-placed members will be reset.`,
+                `Rebuild the plan from the projection? ${changed} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
               )
             }
           >
@@ -1387,7 +1408,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "chrono",
-                `Reset the plan to chrono's current clubs? ${changed} hand-placed members will be reset.`,
+                `Reset the plan to chrono's current clubs? ${changed} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
               )
             }
           >
@@ -1436,6 +1457,7 @@ function RosterEditor() {
       )}
 
       <ClubsContext.Provider value={clubs}>
+      <HoldContext.Provider value={setHold}>
       <MenuContext.Provider value={(entry, x, y) => setMenu({ entry, x, y })}>
       <EstimateContext.Provider value={editEstimate}>
       <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
@@ -1477,6 +1499,7 @@ function RosterEditor() {
       </DndContext>
       </EstimateContext.Provider>
       </MenuContext.Provider>
+      </HoldContext.Provider>
       </ClubsContext.Provider>
 
       {menu && (
@@ -1490,6 +1513,9 @@ function RosterEditor() {
           onMove={(target) => void moveEntry(menu.entry.friend_viewer_id, target)}
           onLock={(circleId) => void setLock(menu.entry.friend_viewer_id, circleId)}
           onEstimate={() => void editEstimate(menu.entry)}
+          onHold={(held) =>
+            void setHold(entries.find((e) => e.friend_viewer_id === menu.entry.friend_viewer_id) ?? menu.entry, held)
+          }
           onRemove={() => void removeFromPlan(menu.entry.friend_viewer_id)}
           onClose={() => setMenu(null)}
         />
@@ -2074,7 +2100,8 @@ function ClubColumn({
 
       {club === "leaving" && (
         <p className="mb-2 px-1 text-[11px] text-ink-500">
-          Kicked at the reshuffle. Members can only be removed from the plan from here.
+          Kicked at the reshuffle. Lock someone here to keep them here when the plan is sorted again.
+          Members can only be removed from the plan from here.
         </p>
       )}
 
@@ -2167,7 +2194,10 @@ function MemberCard({
       lead
     </span>
   ) : entry.leaving === 1 && onRemove ? (
-    <RemoveButton onConfirm={() => void onRemove(entry.friend_viewer_id)} />
+    <>
+      <HoldToggle entry={entry} />
+      <RemoveButton onConfirm={() => void onRemove(entry.friend_viewer_id)} />
+    </>
   ) : (
     <LockToggle entry={entry} lockedTo={lockedTo} clubName={clubName} onLock={onLock} />
   );
@@ -2208,7 +2238,9 @@ function LockToggle({
   clubName: (circleId: number | null) => string;
   onLock: (friendViewerId: number, circleId: number | null) => Promise<void>;
 }) {
-  if (lockedTo === undefined && entry.circle_id === null) return null;
+  // Unplaced and Leaving have no club to lock into; their padlock holds them
+  // in that column instead (D045).
+  if (entry.circle_id === null) return <HoldToggle entry={entry} />;
 
   const locked = lockedTo !== undefined;
   const elsewhere = locked && lockedTo !== entry.circle_id;
@@ -2240,6 +2272,46 @@ function LockToggle({
   );
 }
 
+/** Locks an entry in Unplaced or Leaving; provided by the roster editor. */
+const HoldContext = createContext<((entry: RosterEntry, held: boolean) => void) | null>(null);
+
+/** Where a held member stays, for labels. */
+function holdPlace(entry: RosterEntry): string {
+  return entry.leaving === 1 ? "Leaving" : "Unplaced";
+}
+
+/**
+ * Padlock on an Unplaced or Leaving card (D045). Locked, "Fill clubs" leaves
+ * the member out of the deal and a rebuild puts them back in this column.
+ */
+function HoldToggle({ entry }: { entry: RosterEntry }) {
+  const setHold = useContext(HoldContext);
+  if (!setHold) return entry.held === 1 ? <Lock size={13} className="shrink-0 text-teal-700" /> : null;
+
+  const held = entry.held === 1;
+  return (
+    <button
+      type="button"
+      title={
+        held
+          ? `Locked in ${holdPlace(entry)} — sorting again leaves them here. Click to unlock.`
+          : `Lock in ${holdPlace(entry)}, so sorting again leaves them here`
+      }
+      // The card itself is a drag handle; without this the click starts a drag.
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        setHold(entry, !held);
+      }}
+      className={`shrink-0 rounded-[6px] p-1 hover:bg-cream-50 ${
+        held ? "text-teal-700" : "text-ink-400 opacity-0 group-hover:opacity-100 focus:opacity-100"
+      }`}
+    >
+      {held ? <Lock size={13} /> : <LockOpen size={13} />}
+    </button>
+  );
+}
+
 function MemberChip({
   entry,
   lockedTo,
@@ -2267,7 +2339,8 @@ function MemberChip({
         <FansValue entry={entry} />
       </span>
       <CurrentClub entry={entry} />
-      {lockButton ?? (lockedTo !== undefined && <Lock size={13} className="shrink-0 text-teal-700" />)}
+      {lockButton ??
+        ((lockedTo !== undefined || entry.held === 1) && <Lock size={13} className="shrink-0 text-teal-700" />)}
     </span>
   );
 }
@@ -2322,6 +2395,7 @@ function RosterMenu({
   onMove,
   onLock,
   onEstimate,
+  onHold,
   onRemove,
   onClose,
 }: {
@@ -2333,6 +2407,7 @@ function RosterMenu({
   clubName: (circleId: number | null) => string;
   onMove: (target: MoveTarget) => void;
   onLock: (circleId: number | null) => void;
+  onHold: (held: boolean) => void;
   onEstimate: () => void;
   onRemove: () => void;
   onClose: () => void;
@@ -2432,6 +2507,11 @@ function RosterMenu({
           item(`Unlock from ${clubName(lockedTo)}`, () => onLock(null))}
         {!held && lockedTo === undefined && entry.circle_id !== null && entry.leaving !== 1 &&
           item(`Lock into ${clubName(entry.circle_id)}`, () => onLock(entry.circle_id))}
+        {entry.circle_id === null &&
+          item(
+            entry.held === 1 ? `Unlock from ${holdPlace(entry)}` : `Lock in ${holdPlace(entry)}`,
+            () => onHold(entry.held !== 1),
+          )}
         {!entry.mtd_avg &&
           item(entry.est_mtd_avg !== null ? "Change fans/day estimate…" : "Set fans/day estimate…", onEstimate)}
         {item("Copy trainer ID", () => navigator.clipboard?.writeText(String(entry.friend_viewer_id)))}

@@ -1042,3 +1042,33 @@ still let anyone drag a lead into another club, or into Leaving.
   reshuffle. Their role is still stored, but nothing acts on it.
 
 To move a lead, hand the lead over in-game; the next ingest moves the hold.
+
+---
+
+## D045 — The padlock also holds members in Unplaced and Leaving <a id="d045"></a>
+**2026-12-02 · requested by officers · ACTIVE**
+**Extends [D029](#d029), [D040](#d040), [D042](#d042).**
+
+The padlock kept a member in their club however the plan was sorted, but
+Unplaced and Leaving had no padlock. "Fill clubs" dealt everyone in Unplaced
+back into a club. "Redo projection" and "Match chrono" rebuilt the whole plan
+and emptied Leaving as well. So officers had to make those decisions again
+after every sort.
+
+- **Unplaced and Leaving cards get a padlock too**, on the card and in the
+  right-click menu. It sets `roster_plan_entries.held`.
+- **"Fill clubs" leaves held members out of the deal**, the same way it already
+  leaves out leavers (D042).
+- **"Redo projection" and "Match chrono" put held members back where they were**
+  in the new plan, and keep their fans/day estimate (D043). Every other hand
+  edit is still discarded. The entry is recorded as `manual`, with the new
+  baseline's club as `projected_circle_id`, so it still counts as moved by hand.
+- **Per plan, not standing.** A club lock is a `member_pins` row that carries
+  into future months and into the public projection (D021). A hold is a
+  decision about this month's reshuffle, so it never reaches `member_pins` or
+  anything public.
+- **Moving the member ends the hold**, whether by drag or by the menu. The
+  server refuses a hold on anyone in a club, since the club padlock covers
+  them.
+- A hold beats a standing club lock for that month, as a hand placement does
+  (D029).
