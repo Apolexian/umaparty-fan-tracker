@@ -1072,3 +1072,30 @@ after every sort.
   them.
 - A hold beats a standing club lock for that month, as a hand placement does
   (D029).
+
+---
+
+## D046 — Rebuilds keep added members; kept-out members never take a seat <a id="d046"></a>
+**2026-12-02 · requested by officers · ACTIVE**
+**Extends [D030](#d030), [D040](#d040), [D045](#d045).**
+
+Two problems with "Redo projection" and "Match chrono".
+
+- **Members locked in Unplaced or Leaving still used up a seat.** The
+  projection ran over everyone, and the locked members were taken out only
+  afterwards. So the club the projection had put them in came out one short,
+  and every placement below it shifted by one. They are now removed *before*
+  placing, along with any club lock they hold, so their seat goes to the next
+  member down.
+- **Members added by trainer ID (D030) disappeared.** A rebuild is built from
+  chrono's data, and chrono has nothing on someone outside our clubs. Added
+  entries are now marked (`roster_plan_entries.added`, migration `0021`, which
+  also backfills existing adds) and carried through:
+  - **In a club**, they keep that club. In a projection they're placed there
+    the way a lock is, so they take a seat and everyone else fills around them.
+    Their fans/day estimate (D043) is kept. Once chrono has data on them, they
+    are ranked like anyone else.
+  - **In Unplaced or Leaving**, they stay there, out of the projection.
+- Members moved by hand who were not added are still reset by a rebuild,
+  unless they are locked in Unplaced or Leaving (D045). The confirm message
+  counts only the edits it will actually discard.
