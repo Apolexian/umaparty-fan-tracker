@@ -66,6 +66,11 @@ const CLUB_TINTS: Record<number, string> = {
   5: "bg-cream-300 text-ink-700",
 };
 
+/** A club's capsule colours, by its slot in the reshuffle. */
+export function clubTint(slotOrder?: number): string {
+  return CLUB_TINTS[slotOrder ?? 0] ?? "bg-cream-300 text-ink-700";
+}
+
 /** Club identity capsule. */
 export function ClubChip({
   name,
@@ -78,7 +83,7 @@ export function ClubChip({
   to?: string;
   className?: string;
 }) {
-  const tint = CLUB_TINTS[slotOrder ?? 0] ?? "bg-cream-300 text-ink-700";
+  const tint = clubTint(slotOrder);
   const body = (
     <span
       className={`capsule inline-flex items-center px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tint} ${className}`}
