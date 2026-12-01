@@ -1162,6 +1162,9 @@ function RosterEditor() {
   }, [entries, clubs]);
 
   const changed = entries.filter((e) => e.source === "manual").length;
+  // What a rebuild would discard: hand edits, minus the members locked in
+  // Unplaced or Leaving, which it keeps (D045).
+  const discarded = entries.filter((e) => e.source === "manual" && e.held !== 1).length;
 
   const clubName = useCallback(
     (circleId: number | null) =>
@@ -1327,7 +1330,7 @@ function RosterEditor() {
   /** Rebuild the whole plan. Confirms first only when it would discard hand edits. */
   async function rebuild(action: "reset" | "chrono", question: string) {
     if (saving) return; // a second click while the first is running
-    if (changed > 0 && !confirm(question)) return;
+    if (discarded > 0 && !confirm(question)) return;
     setSaving(true);
     try {
       await api("roster", { method: "POST", body: JSON.stringify({ action }) });
@@ -1394,7 +1397,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "reset",
-                `Rebuild the plan from the projection? ${changed} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
+                `Rebuild the plan from the projection? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
               )
             }
           >
@@ -1408,7 +1411,7 @@ function RosterEditor() {
             onClick={() =>
               rebuild(
                 "chrono",
-                `Reset the plan to chrono's current clubs? ${changed} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
+                `Reset the plan to chrono's current clubs? ${discarded} hand-placed members will be reset. Members locked in Unplaced or Leaving stay there.`,
               )
             }
           >
@@ -2331,7 +2334,7 @@ function MemberChip({
       title={moved ? "Moved by hand from where the plan started" : undefined}
     >
       {/* One line: name · trainer ID · fans/day. The name gives way first. */}
-      <span className="min-w-0 flex-1 truncate font-semibold text-ink-900">{entry.name}</span>
+      <span className="min-w-[4rem] flex-1 truncate font-semibold text-ink-900">{entry.name}</span>
       <span className="shrink-0">
         <UidTag id={entry.friend_viewer_id} />
       </span>
@@ -2370,7 +2373,7 @@ function CurrentClub({ entry }: { entry: RosterEntry }) {
   const name = club?.name ?? `Club ${entry.actual_circle_id}`;
   return (
     <span
-      className={`capsule max-w-[6.5rem] shrink-0 truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
+      className={`capsule min-w-0 max-w-[6.5rem] shrink truncate px-1.5 text-[10px] font-semibold ${clubTint(club?.slot_order)}`}
       title={`Chrono has them in ${name} today`}
     >
       {name}
